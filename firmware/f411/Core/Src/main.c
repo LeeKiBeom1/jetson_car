@@ -21,16 +21,29 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <limits.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
 
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+typedef enum
+{
+  SERIAL_MOTION_NONE,
+  SERIAL_MOTION_PWM,
+  SERIAL_MOTION_HOLD,
+  SERIAL_MOTION_STOP
+} SerialMotionCommand;
 
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+// 12 pulses per motor revolution, x4 decoding, 90:1 gearbox.
+#define COUNTS_PER_WHEEL_REV (12U * 4U * 90U)
 
 /* USER CODE END PD */
 
@@ -49,6 +62,20 @@ TIM_HandleTypeDef htim5;
 UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
+static uint8_t uartRxByte;
+static uint8_t commandLine[sizeof("PWM -1000 -1000 -1000 -1000") - 1U];
+static size_t commandLength;
+static bool discardCommand;
+enum { FRONT_LEFT, FRONT_RIGHT, REAR_LEFT, REAR_RIGHT, WHEEL_COUNT };
+
+typedef struct
+{
+  int dutyTenths[WHEEL_COUNT];
+} PwmTargets;
+
+static volatile PwmTargets pendingTargets;
+static volatile uint8_t pendingPings;
+static volatile SerialMotionCommand pendingMotionCommand;
 
 /* USER CODE END PV */
 
@@ -67,6 +94,289 @@ static void MX_USART2_UART_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static SerialMotionCommand TakeSerialMotionCommand(PwmTargets *targets)
+{
+  if (pendingMotionCommand == SERIAL_MOTION_NONE)
+  {
+    return SERIAL_MOTION_NONE;
+  }
+
+  const uint32_t interruptMask = __get_PRIMASK();
+  __disable_irq();
+  const SerialMotionCommand command = pendingMotionCommand;
+  *targets = pendingTargets;
+  pendingMotionCommand = SERIAL_MOTION_NONE;
+  __set_PRIMASK(interruptMask);
+  return command;
+}
+
+static void SendCommandReply(const char *message)
+{
+  HAL_UART_Transmit(&huart2, (const uint8_t *)message, (uint16_t)strlen(message), 10U);
+}
+
+static void ReplyToPing(void)
+{
+  if (pendingPings == 0U)
+  {
+    return;
+  }
+
+  const uint32_t interruptMask = __get_PRIMASK();
+  __disable_irq();
+  const bool hasPing = pendingPings != 0U;
+  if (hasPing)
+  {
+    --pendingPings;
+  }
+  __set_PRIMASK(interruptMask);
+
+  if (hasPing)
+  {
+    SendCommandReply("PONG\r\n");
+  }
+}
+
+static uint32_t EncoderCounterZero(const TIM_HandleTypeDef *timer)
+{
+  // Start in the middle so either direction can be observed from zero.
+  return (timer->Init.Period / 2U) + 1U;
+}
+
+static void StartEncoder(TIM_HandleTypeDef *timer)
+{
+  __HAL_TIM_SET_COUNTER(timer, EncoderCounterZero(timer));
+  if (HAL_TIM_Encoder_Start(timer, TIM_CHANNEL_ALL) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+static long ReadEncoderCount(const TIM_HandleTypeDef *timer)
+{
+  return (long)((int64_t)__HAL_TIM_GET_COUNTER(timer) - EncoderCounterZero(timer));
+}
+
+static void SendEncoderSample(const char *name, long previousCount, long count)
+{
+  char telemetry[96];
+  int length;
+  if (count != previousCount)
+  {
+    length = snprintf(telemetry, sizeof(telemetry), ">%s:%ld\r\nENC %s %ld -> %ld\r\n",
+                      name, count, name, previousCount, count);
+  }
+  else
+  {
+    length = snprintf(telemetry, sizeof(telemetry), ">%s:%ld\r\n", name, count);
+  }
+
+  if (length > 0 && (size_t)length < sizeof(telemetry))
+  {
+    HAL_UART_Transmit(&huart2, (const uint8_t *)telemetry, (uint16_t)length, 10U);
+  }
+}
+
+static int64_t EncoderDelta(const TIM_HandleTypeDef *timer, long previous, long current)
+{
+  const int64_t range = (int64_t)timer->Init.Period + 1;
+  int64_t delta = (int64_t)current - previous;
+
+  // Choose the shortest difference across the counter's wrap point.
+  if (delta > range / 2)
+  {
+    delta -= range;
+  }
+  else if (delta < -range / 2)
+  {
+    delta += range;
+  }
+  return delta;
+}
+
+static void SendWheelSpeed(const char *wheel, int64_t delta, uint32_t elapsedMs,
+                           uint32_t countsPerWheelRev)
+{
+  const bool calibrated = countsPerWheelRev != 0U;
+  const uint64_t magnitude = (uint64_t)(delta < 0 ? -delta : delta);
+  const uint64_t rateTenths = calibrated
+      ? magnitude * 600000U / ((uint64_t)elapsedMs * countsPerWheelRev)
+      : magnitude * 10000U / elapsedMs;
+
+  if (rateTenths / 10U > ULONG_MAX)
+  {
+    return;
+  }
+
+  char telemetry[64];
+  const int length = snprintf(telemetry, sizeof(telemetry), ">%s_%s:%s%lu.%lu\r\n",
+                              wheel, calibrated ? "rpm" : "counts_per_s",
+                              delta < 0 && rateTenths != 0U ? "-" : "",
+                              (unsigned long)(rateTenths / 10U),
+                              (unsigned long)(rateTenths % 10U));
+  if (length > 0 && (size_t)length < sizeof(telemetry))
+  {
+    HAL_UART_Transmit(&huart2, (const uint8_t *)telemetry, (uint16_t)length, 10U);
+  }
+}
+
+typedef struct
+{
+  const char *name;
+  const char *encoderName;
+  TIM_HandleTypeDef *encoder;
+  int forwardSign;
+  uint32_t pwmChannel;
+  uint16_t dirPin;
+  GPIO_PinState forwardDir;
+} Wheel;
+
+static const Wheel wheels[WHEEL_COUNT] = {
+  [FRONT_RIGHT] = {"front_right", "TIM4", &htim4, -1, TIM_CHANNEL_1, GPIO_PIN_1,  GPIO_PIN_RESET},
+  [REAR_RIGHT] = {"rear_right",  "TIM5", &htim5, -1, TIM_CHANNEL_2, GPIO_PIN_15, GPIO_PIN_SET},
+  [FRONT_LEFT] = {"front_left",  "TIM2", &htim2,  1, TIM_CHANNEL_3, GPIO_PIN_14, GPIO_PIN_SET},
+  [REAR_LEFT] = {"rear_left",   "TIM3", &htim3,  1, TIM_CHANNEL_4, GPIO_PIN_13, GPIO_PIN_RESET}
+};
+
+static void SetWheelDuty(const Wheel *wheel, uint32_t dutyTenths)
+{
+  const uint32_t pulse = (htim1.Init.Period + 1U) * dutyTenths / 1000U;
+  __HAL_TIM_SET_COMPARE(&htim1, wheel->pwmChannel, pulse);
+}
+
+typedef struct
+{
+  long previousCount;
+  int direction;
+  int64_t measuredTenths;
+  uint32_t dutyTenths;
+} WheelControl;
+
+static void SendWheelSamples(const WheelControl controls[])
+{
+  char telemetry[320];
+  size_t used = 0U;
+  for (size_t i = 0; i < WHEEL_COUNT; ++i)
+  {
+    const int64_t measured = controls[i].measuredTenths;
+    const uint64_t speed = (uint64_t)(measured < 0 ? -measured : measured);
+    const uint32_t duty = controls[i].dutyTenths;
+    const int length = snprintf(telemetry + used, sizeof(telemetry) - used,
+                                ">%s_control_rpm:%s%lu.%lu\r\n"
+                                ">%s_pwm_pct:%lu.%lu\r\n",
+                                wheels[i].name, measured < 0 ? "-" : "",
+                                (unsigned long)(speed / 10U), (unsigned long)(speed % 10U),
+                                wheels[i].name, (unsigned long)(duty / 10U),
+                                (unsigned long)(duty % 10U));
+    if (length < 0 || (size_t)length >= sizeof(telemetry) - used)
+    {
+      return;
+    }
+    used += (size_t)length;
+  }
+  HAL_UART_Transmit(&huart2, (const uint8_t *)telemetry, (uint16_t)used, 30U);
+}
+
+static void UpdatePwmControl(uint32_t now)
+{
+  const uint32_t samplePeriodMs = 50U;
+  const uint32_t debounceMs = 20U;
+  const uint32_t linkTimeoutMs = 350U;
+  static bool lastRawPress;
+  static uint32_t lastButtonChange;
+  static bool active;
+  static uint32_t lastCommandAt;
+  static uint32_t sampledAt;
+  static PwmTargets targets;
+  static WheelControl controls[WHEEL_COUNT];
+
+  const bool pressed = HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_RESET;
+  if (pressed != lastRawPress)
+  {
+    lastRawPress = pressed;
+    lastButtonChange = now;
+  }
+
+  PwmTargets received;
+  const SerialMotionCommand command = TakeSerialMotionCommand(&received);
+  const bool linkTimedOut = active && now - lastCommandAt >= linkTimeoutMs;
+  if (command == SERIAL_MOTION_STOP || linkTimedOut || (active && pressed))
+  {
+    for (size_t i = 0; i < WHEEL_COUNT; ++i)
+    {
+      SetWheelDuty(&wheels[i], 0U);
+      controls[i].dutyTenths = 0U;
+    }
+    active = false;
+    if (command == SERIAL_MOTION_STOP)
+    {
+      SendCommandReply("OK STOP\r\n");
+    }
+    else
+    {
+      SendCommandReply(pressed ? "ERR BUTTON STOP\r\n" : "ERR LINK TIMEOUT\r\n");
+    }
+    return;
+  }
+
+  if (command == SERIAL_MOTION_PWM)
+  {
+    if (pressed || now - lastButtonChange < debounceMs)
+    {
+      SendCommandReply("ERR BUSY\r\n");
+      return;
+    }
+    targets = received;
+    lastCommandAt = now;
+    active = true;
+    SendCommandReply("OK PWM\r\n");
+  }
+  else if (command == SERIAL_MOTION_HOLD && active)
+  {
+    lastCommandAt = now;
+  }
+
+  const uint32_t elapsedMs = now - sampledAt;
+  if (elapsedMs < samplePeriodMs)
+  {
+    return;
+  }
+  sampledAt = now;
+
+  for (size_t i = 0; i < WHEEL_COUNT; ++i)
+  {
+    const Wheel *wheel = &wheels[i];
+    WheelControl *control = &controls[i];
+    const long count = ReadEncoderCount(wheel->encoder);
+    const int64_t delta = EncoderDelta(wheel->encoder, control->previousCount, count) * wheel->forwardSign;
+    control->previousCount = count;
+    control->measuredTenths = delta * 600000 / ((int64_t)COUNTS_PER_WHEEL_REV * elapsedMs);
+
+    if (!active)
+    {
+      continue;
+    }
+    const int target = targets.dutyTenths[i];
+    const int direction = target < 0 ? -1 : 1;
+    if (target == 0 || (control->direction != 0 && control->direction != direction &&
+        (control->dutyTenths != 0U || control->measuredTenths > 10 || control->measuredTenths < -10)))
+    {
+      // Let the wheel slow below 1 RPM before reversing its drive direction.
+      SetWheelDuty(wheel, 0U);
+      control->dutyTenths = 0U;
+      continue;
+    }
+    if (control->direction != direction)
+    {
+      const GPIO_PinState reverse = wheel->forwardDir == GPIO_PIN_SET ? GPIO_PIN_RESET : GPIO_PIN_SET;
+      HAL_GPIO_WritePin(GPIOB, wheel->dirPin, direction > 0 ? wheel->forwardDir : reverse);
+      control->direction = direction;
+    }
+    control->dutyTenths = (uint32_t)(direction * target);
+    SetWheelDuty(wheel, control->dutyTenths);
+  }
+  SendWheelSamples(controls);
+}
 
 /* USER CODE END 0 */
 
@@ -106,7 +416,38 @@ int main(void)
   MX_TIM5_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
+  struct
+  {
+    long previousCount;
+    long previousSpeedCount;
+  } encoderSamples[WHEEL_COUNT] = {0};
 
+  for (size_t i = 0; i < WHEEL_COUNT; ++i)
+  {
+    const Wheel *wheel = &wheels[i];
+    StartEncoder(wheel->encoder);
+    SetWheelDuty(wheel, 0U);
+    if (HAL_TIM_PWM_Start(&htim1, wheel->pwmChannel) != HAL_OK)
+    {
+      Error_Handler();
+    }
+  }
+
+  // Enable RX before sending the startup message or any plots.
+  if (HAL_UART_Receive_IT(&huart2, &uartRxByte, 1U) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  HAL_NVIC_EnableIRQ(USART2_IRQn);
+
+  const uint8_t message[] = "STM32 ready encoder\r\n";
+  HAL_UART_Transmit(&huart2, message, sizeof(message) - 1U, 100U);
+  uint32_t lastEncoderSample = HAL_GetTick();
+  uint32_t lastSpeedSample = lastEncoderSample;
+  for (size_t i = 0; i < WHEEL_COUNT; ++i)
+  {
+    encoderSamples[i].previousSpeedCount = ReadEncoderCount(wheels[i].encoder);
+  }
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -116,6 +457,36 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    const uint32_t now = HAL_GetTick();
+    UpdatePwmControl(now);
+    ReplyToPing();
+    if (now - lastEncoderSample < 50U)
+    {
+      continue;
+    }
+    lastEncoderSample = now;
+
+    const uint32_t speedElapsedMs = now - lastSpeedSample;
+    const bool sendSpeed = speedElapsedMs >= 250U;
+    if (sendSpeed)
+    {
+      lastSpeedSample = now;
+    }
+
+    for (size_t i = 0; i < WHEEL_COUNT; ++i)
+    {
+      const Wheel *wheel = &wheels[i];
+      const long count = ReadEncoderCount(wheel->encoder);
+      SendEncoderSample(wheel->encoderName, encoderSamples[i].previousCount, count);
+      encoderSamples[i].previousCount = count;
+      if (sendSpeed)
+      {
+        const int64_t delta = EncoderDelta(wheel->encoder, encoderSamples[i].previousSpeedCount, count);
+        SendWheelSpeed(wheel->name, delta * wheel->forwardSign, speedElapsedMs, COUNTS_PER_WHEEL_REV);
+        encoderSamples[i].previousSpeedCount = count;
+      }
+      UpdatePwmControl(HAL_GetTick());
+    }
   }
   /* USER CODE END 3 */
 }
@@ -186,7 +557,7 @@ static void MX_TIM1_Init(void)
 
   /* USER CODE END TIM1_Init 1 */
   htim1.Instance = TIM1;
-  htim1.Init.Prescaler = 0;
+  htim1.Init.Prescaler = 4;
   htim1.Init.CounterMode = TIM_COUNTERMODE_UP;
   htim1.Init.Period = 999;
   htim1.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
@@ -512,6 +883,114 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+// Parse a signed duty in tenths of a percent.
+static bool ParsePwmValue(size_t *offset, int *duty)
+{
+  size_t i = *offset;
+  const bool negative = i < commandLength && commandLine[i] == '-';
+  if (negative)
+  {
+    ++i;
+  }
+  size_t start = i;
+  int value = 0;
+  while (i < commandLength && commandLine[i] >= '0' && commandLine[i] <= '9')
+  {
+    value = value * 10 + commandLine[i++] - '0';
+    if (value > 1000 || i - start > 4U)
+    {
+      return false;
+    }
+  }
+  if (i == start)
+  {
+    return false;
+  }
+  *duty = negative ? -value : value;
+  *offset = i;
+  return true;
+}
+
+static bool ParsePwmTargets(PwmTargets *targets)
+{
+  size_t offset = sizeof("PWM ") - 1U;
+  for (size_t i = 0; i < WHEEL_COUNT; ++i)
+  {
+    if (i != 0U && (offset == commandLength || commandLine[offset++] != ' '))
+    {
+      return false;
+    }
+    if (!ParsePwmValue(&offset, &targets->dutyTenths[i]))
+    {
+      return false;
+    }
+  }
+  return offset == commandLength;
+}
+
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+  if (huart != &huart2 || huart->ErrorCode != HAL_UART_ERROR_NONE)
+  {
+    return;
+  }
+
+  if (uartRxByte == '\r' || uartRxByte == '\n')
+  {
+    if (!discardCommand)
+    {
+      if (commandLength == sizeof("STOP") - 1U && memcmp(commandLine, "STOP", commandLength) == 0)
+      {
+        // A stop overrides any PWM request waiting for the main loop.
+        pendingMotionCommand = SERIAL_MOTION_STOP;
+      }
+      else if (commandLength > sizeof("PWM ") - 1U &&
+               memcmp(commandLine, "PWM ", sizeof("PWM ") - 1U) == 0 &&
+               pendingMotionCommand != SERIAL_MOTION_STOP)
+      {
+        PwmTargets targets;
+        if (ParsePwmTargets(&targets))
+        {
+          pendingTargets = targets;
+          pendingMotionCommand = SERIAL_MOTION_PWM;
+        }
+      }
+      else if (commandLength == 4U && memcmp(commandLine, "HOLD", 4U) == 0 &&
+               pendingMotionCommand == SERIAL_MOTION_NONE)
+      {
+        pendingMotionCommand = SERIAL_MOTION_HOLD;
+      }
+      else if (commandLength == sizeof("PING") - 1U &&
+               memcmp(commandLine, "PING", commandLength) == 0 && pendingPings < UINT8_MAX)
+      {
+        ++pendingPings;
+      }
+    }
+    commandLength = 0U;
+    discardCommand = false;
+  }
+  else if (commandLength < sizeof(commandLine))
+  {
+    commandLine[commandLength++] = uartRxByte;
+  }
+  else
+  {
+    discardCommand = true;
+  }
+  HAL_UART_Receive_IT(huart, &uartRxByte, 1U);
+}
+
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+  if (huart == &huart2)
+  {
+    // Discard any incomplete line after a receive error.
+    commandLength = 0U;
+    discardCommand = true;
+    __HAL_UART_CLEAR_OREFLAG(huart);
+    HAL_UART_Receive_IT(huart, &uartRxByte, 1U);
+  }
+}
 
 /* USER CODE END 4 */
 
