@@ -12,7 +12,12 @@ source /opt/ros/jazzy/setup.bash
 ros2 param set /camera/camera align_depth.enable true
 ```
 
-For a new camera session, start the driver with alignment enabled instead:
+For a new camera session, source ROS 2 Jazzy and, if the driver was built in an
+overlay workspace, source that workspace before launching with alignment
+enabled. The example below uses a driver installed in `~/ros2_ws`. If the
+driver is installed in the team workspace, source
+`~/jetson_car/jetson/install/setup.bash`. If the driver is available from Jazzy,
+source just the Jazzy setup.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -22,19 +27,14 @@ ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true
 
 ## Build and run on Jetson
 
-Follow the [Jetson deployment steps](../../README.md#jetson에서-실기-확인) to
-make the package available in `~/ros2_ws/src`. Build from `~/ros2_ws`
-using its existing build options. For example, if the workspace uses the
-default colcon install layout:
+Follow the [Jetson deployment steps](../../README.md#jetson에서-실기-확인)
+for the build commands. Use `~/ros2_ws` for validation with the existing Jetson
+sensor setup, or `~/jetson_car/jetson` to build directly in the team workspace.
 
-```bash
-cd ~/ros2_ws
-source /opt/ros/jazzy/setup.bash
-colcon build --packages-select yolo_perception
-```
-
-In a fresh terminal, source the workspace and run the node with the existing
-Jetson Python environment. This example uses `~/yolo_venv`.
+In a fresh terminal, source Jazzy and the install setup for the workspace where
+you built the package. This example uses `~/ros2_ws` and `~/yolo_venv`. For the
+team workspace, use `source ~/jetson_car/jetson/install/setup.bash` as the
+workspace setup command.
 
 ```bash
 source /opt/ros/jazzy/setup.bash

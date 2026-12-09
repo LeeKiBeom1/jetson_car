@@ -11,6 +11,12 @@
 
 Jetson의 현재 소스 배치, 빌드 옵션, CUDA Python과 가중치 경로는 첫 배포 전에 확인한다. 팀 원본 저장소 URL 확인 후 개인 Fork의 `origin`과 별도로 `upstream`을 설정한다.
 
+## Jetson 작업공간과 향후 통합
+
+- `~/ros2_ws`는 기존 Jetson 센서·navigation 환경을 재사용해 D435와 YOLO를 실기 검증하는 작업공간이다. ROS 2 Jazzy를 불러온 뒤 `source ~/ros2_ws/install/setup.bash`를 실행한다.
+- `~/jetson_car/jetson`은 팀 저장소의 ROS 2 작업공간이다. STM32 브리지와 SSH 키보드 릴레이는 이 위치에서 빌드하며, ROS 2 Jazzy를 불러온 뒤 `source ~/jetson_car/jetson/install/setup.bash`를 실행한다. 공용 브랜치의 YOLO 직접 빌드와 LiDAR·레이저 오도메트리 의존성 가져오기도 이 위치를 기준으로 한다. 실행 절차는 [작업공간 README](README.md)에 있다.
+- 향후 통합 단계에서는 패키지별 소스 및 설치 위치, 중복 패키지, 환경을 불러오는 순서와 SSH 릴레이의 고정 경로를 점검해 작업공간을 정리해야 한다.
+
 ## WSL2 개발 환경 및 CPU 검증
 
 WSL2에서 Jetson과 D435 없이 객체 검출과 거리 계산 알고리즘을 개발하고, rosbag 재생으로 ROS 2 입출력까지 확인할 수 있는 환경을 구축했다.
