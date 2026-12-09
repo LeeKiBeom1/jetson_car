@@ -18,8 +18,8 @@ from serial_drive_test import SerialLink, open_serial
 def open_ssh(host):
     command = (
         "source /opt/ros/jazzy/setup.bash && "
-        "source ~/ros2_ws/install/setup.bash && "
-        "exec ~/ros2_ws/install/stm32_bridge/lib/stm32_bridge/keyboard_relay"
+        "source ~/jetson_car/jetson/install/setup.bash && "
+        "exec ~/jetson_car/jetson/install/stm32_bridge/lib/stm32_bridge/keyboard_relay"
     )
     local, remote = socket.socketpair()
     with local, remote:
