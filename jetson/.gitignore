@@ -1,0 +1,34 @@
+# ROS 2 build output
+/build/
+/install/
+/log/
+
+# Python environments and caches
+.venv/
+venv/
+yolo_venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Local experiments, recordings and model weights
+/benchmarks/
+*.mcap
+*.db3
+*.bag
+*.pt
+*.onnx
+*.engine
+
+# Third-party sources pinned in third_party.repos
+/src/rf2o_laser_odometry/
+/src/sllidar_ros2/
+
+# Local configuration and credentials
+.env
+.env.*
+*.pem
+*.key
