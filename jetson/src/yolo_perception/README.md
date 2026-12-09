@@ -16,21 +16,30 @@ For a new camera session, start the driver with alignment enabled instead:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
+source ~/ros2_ws/install/setup.bash
 ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true
 ```
 
-## Build and run the perception node
+## Build and run on Jetson
 
-In a second terminal, run the build command from the workspace root
-(`jetson/` in the team repository). Activating `yolo_venv` ensures the node uses the Python
-environment that contains Ultralytics and CUDA-enabled PyTorch.
+Follow the [Jetson deployment steps](../../README.md#jetson에서-실기-확인) to
+make the package available in `~/ros2_ws/src`. Build from `~/ros2_ws`
+using its existing build options. For example, if the workspace uses the
+default colcon install layout:
 
 ```bash
-cd ~/jetson_car/jetson
+cd ~/ros2_ws
 source /opt/ros/jazzy/setup.bash
-source ~/yolo_venv/bin/activate
 colcon build --packages-select yolo_perception
-source install/setup.bash
+```
+
+In a fresh terminal, source the workspace and run the node with the existing
+Jetson Python environment. This example uses `~/yolo_venv`.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/ros2_ws/install/setup.bash
+ros2 pkg prefix yolo_perception
 ros2 run --prefix "$HOME/yolo_venv/bin/python" yolo_perception yolo_node
 ```
 
@@ -38,6 +47,9 @@ The `--prefix` selects the Python interpreter that has Ultralytics and
 CUDA-enabled PyTorch installed. The default model path is
 `~/yolo_venv/yolo11n.pt`; override it with the `model_path` ROS parameter if the
 model is stored elsewhere.
+
+For WSL2 rosbag validation, follow the [WSL2 replay steps](../../README.md#센서-없이-yolo-확인)
+and set `device:=cpu` and `model_path` to the local weights file.
 
 ## Topics
 
