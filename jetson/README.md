@@ -67,4 +67,13 @@ ros2 run stm32_bridge serial_bridge
 
 ## LiDAR와 레이저 오도메트리 의존성
 
-외부 패키지가 필요한 경우 `vcs import src < third_party.repos`로 지정된 커밋을 내려받는다. 이 명령에는 `vcstool`이 필요하다. 이후 같은 작업공간에서 `colcon build --symlink-install`로 빌드한다. 외부 소스와 빌드 결과는 `.gitignore`로 제외한다.
+LiDAR 드라이버(`sllidar_ros2`)와 레이저 오도메트리(`rf2o_laser_odometry`)는 `src/`에 포함돼 있다. 원본 저장소 주소와 포함한 버전은 [third_party.repos](third_party.repos)에 기록한다.
+
+ROS 2 Jazzy 환경과 패키지의 시스템 의존성을 준비한 뒤, 작업공간 루트에서 네 패키지를 함께 빌드한다.
+
+```bash
+cd ~/jetson_car/jetson
+source /opt/ros/jazzy/setup.bash
+colcon build --symlink-install
+source install/setup.bash
+```
