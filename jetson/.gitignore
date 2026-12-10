@@ -23,10 +23,6 @@ __pycache__/
 *.onnx
 *.engine
 
-# Third-party sources pinned in third_party.repos
-/src/rf2o_laser_odometry/
-/src/sllidar_ros2/
-
 # Local configuration and credentials
 .env
 .env.*
