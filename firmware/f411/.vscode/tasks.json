@@ -1,0 +1,23 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Jetson으로 STM32 펌웨어 업로드",
+            "type": "process",
+            "command": "/bin/bash",
+            "args": [
+                "${workspaceFolder}/flash_via_jetson.sh",
+                "${input:jetsonSshHost}"
+            ],
+            "problemMatcher": "$gcc"
+        }
+    ],
+    "inputs": [
+        {
+            "id": "jetsonSshHost",
+            "type": "promptString",
+            "description": "젯슨 SSH 주소",
+            "default": "jetson@10.10.16.180"
+        }
+    ]
+}
