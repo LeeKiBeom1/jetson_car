@@ -83,6 +83,8 @@ def generate_launch_description():
                                           "launch/online_async_launch.py")),
         launch_arguments={"slam_params_file": str(WORKSPACE / "config/slam_toolbox.yaml")}.items())
     bridge = Node(package="stm32_bridge", executable="serial_bridge")
+    robot_model = Node(package="robot_state_publisher", executable="robot_state_publisher",
+                       parameters=[{"robot_description": (WORKSPACE / "config/jetson_car.urdf").read_text()}])
     rviz = Node(package="rviz2", executable="rviz2",
                 arguments=["-d", mapping_view()],
                 additional_env={"DISPLAY": ":1.0", "XAUTHORITY": str(Path.home() / ".Xauthority")})
@@ -105,10 +107,10 @@ def generate_launch_description():
         return [EmitEvent(event=Shutdown(reason="Required node exited"))]
 
     handlers = [RegisterEventHandler(OnProcessExit(target_action=gate, on_exit=start_mapping))]
-    for node in (tf, rf2o, lidar, bridge):
+    for node in (tf, rf2o, lidar, bridge, robot_model):
         handlers.append(RegisterEventHandler(OnProcessExit(target_action=node,
             on_exit=stop_on_failure)))
-    return LaunchDescription([*handlers, tf, rf2o, bridge, gate])
+    return LaunchDescription([*handlers, tf, rf2o, bridge, robot_model, gate])
 
 
 def wait_for_rf2o():
