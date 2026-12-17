@@ -32,6 +32,13 @@ def mapping_view():
     for name in ("Map", "LaserScan"):
         manager["Displays"].append(next(display for display in nav["Visualization Manager"]["Displays"]
                                         if display.get("Name") == name))
+    vehicle_tf = next(display for display in nav["Visualization Manager"]["Displays"]
+                      if display.get("Name") == "TF")
+    vehicle_tf["Frames"] = {"All Enabled": False, "base_link": {"Value": True}}
+    vehicle_tf["Show Arrows"] = False
+    vehicle_tf["Show Axes"] = True
+    vehicle_tf["Show Names"] = True
+    manager["Displays"].append(vehicle_tf)
     manager["Views"] = nav["Visualization Manager"]["Views"]
     view["Panels"] = [panel for panel in view["Panels"]
                        if not panel["Class"].startswith("slam_toolbox::")]
