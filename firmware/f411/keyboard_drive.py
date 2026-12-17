@@ -15,11 +15,14 @@ from serial_drive_test import SerialLink, open_serial
 
 
 @contextmanager
-def open_ssh(host):
+def open_ssh(host, mapping=False):
+    program = ("python3 -B ~/jetson_car/jetson/launch/jetson_car.launch.py --session"
+               if mapping else
+               "~/jetson_car/jetson/install/stm32_bridge/lib/stm32_bridge/keyboard_relay")
     command = (
         "source /opt/ros/jazzy/setup.bash && "
         "source ~/jetson_car/jetson/install/setup.bash && "
-        "exec ~/jetson_car/jetson/install/stm32_bridge/lib/stm32_bridge/keyboard_relay"
+        "exec " + program
     )
     local, remote = socket.socketpair()
     with local, remote:
@@ -37,12 +40,16 @@ def open_ssh(host):
                     if b"READY" in link.read_lines(0.25):
                         break
                 else:
-                    raise TimeoutError("No relay response. Start serial_bridge on the Jetson.")
+                    raise TimeoutError("No mapping/relay response." if mapping else
+                                       "No relay response. Start serial_bridge on the Jetson.")
                 yield link
             finally:
-                local.shutdown(socket.SHUT_WR)
                 try:
-                    process.wait(timeout=2)
+                    local.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+                try:
+                    process.wait(timeout=25 if mapping else 2)
                 except subprocess.TimeoutExpired:
                     process.terminate()
                     process.wait(timeout=2)
@@ -61,13 +68,16 @@ def main():
     connection = parser.add_mutually_exclusive_group(required=True)
     connection.add_argument("port", nargs="?", help="ST-LINK USB serial device")
     connection.add_argument("--ssh", metavar="USER@HOST", help="Jetson SSH destination")
+    parser.add_argument("--mapping", action="store_true", help="Start and stop the mapping stack with the driving window")
     args = parser.parse_args()
+    if args.mapping and not args.ssh:
+        parser.error("--mapping requires --ssh")
     if args.ssh and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*", args.ssh):
         parser.error("--ssh expects USER@HOST")
     window = Path(__file__).with_name("KeyboardDrive.swift")
     try:
         if args.ssh:
-            with open_ssh(args.ssh) as link:
+            with open_ssh(args.ssh, args.mapping) as link:
                 return run_window(link, window)
         with open_serial(args.port) as link:
             link.request("PING", "PONG")
