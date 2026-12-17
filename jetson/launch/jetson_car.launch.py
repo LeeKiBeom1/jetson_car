@@ -49,6 +49,10 @@ def mapping_view():
     vehicle_model["Value"] = True
     manager["Displays"].append(vehicle_model)
     manager["Views"] = nav["Visualization Manager"]["Views"]
+    current_view = manager["Views"]["Current"]
+    current_view["X"] = 0.0
+    current_view["Y"] = 0.0
+    current_view["Scale"] = 100.0
     view["Panels"] = [panel for panel in view["Panels"]
                        if not panel["Class"].startswith("slam_toolbox::")]
     config = tempfile.NamedTemporaryFile(mode="w", suffix=".rviz")
