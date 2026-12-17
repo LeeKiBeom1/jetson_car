@@ -15,6 +15,7 @@
 * Modifications: Jeremie Deray & (see contributons on github)
 ******************************************************************************************** */
 
+#include <stdexcept>
 #include "rf2o_laser_odometry/CLaserOdometry2DNode.hpp"
 
 using namespace rf2o;
@@ -258,10 +259,20 @@ int main(int argc, char** argv)
   rclcpp::Rate rate(myLaserOdomNode->freq);
 
   // Loop
-  while (rclcpp::ok()){ 
+  while (rclcpp::ok())
+  {
+    try
+    {
       rclcpp::spin_some(myLaserOdomNode);
       myLaserOdomNode->process();
       rate.sleep();
+    }
+    catch (const std::runtime_error &)
+    {
+      if (!rclcpp::ok())
+        break;
+      throw;
+    }
   }
 
   return 0;
