@@ -1,0 +1,72 @@
+<?xml version="1.0"?>
+<robot name="jetson_car">
+  <material name="body_blue">
+    <color rgba="0.10 0.45 0.90 0.55"/>
+  </material>
+  <material name="wheel_dark">
+    <color rgba="0.12 0.12 0.15 1.0"/>
+  </material>
+  <material name="front_orange">
+    <color rgba="1.0 0.48 0.08 1.0"/>
+  </material>
+  <material name="lidar_marker">
+    <color rgba="0.20 0.85 0.70 1.0"/>
+  </material>
+
+  <!-- Visual geometry only. The existing map-to-base_link TF drives the model. -->
+  <link name="base_link">
+    <visual name="body">
+      <origin xyz="0 0 0.20" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.30 0.25 0.24"/>
+      </geometry>
+      <material name="body_blue"/>
+    </visual>
+
+    <!-- Cylinder axes are parallel to the vehicle's left-right axis. -->
+    <visual name="front_left_wheel">
+      <origin xyz="0.10 0.105 0.04" rpy="1.57079632679 0 0"/>
+      <geometry>
+        <cylinder radius="0.04" length="0.03"/>
+      </geometry>
+      <material name="wheel_dark"/>
+    </visual>
+    <visual name="front_right_wheel">
+      <origin xyz="0.10 -0.105 0.04" rpy="1.57079632679 0 0"/>
+      <geometry>
+        <cylinder radius="0.04" length="0.03"/>
+      </geometry>
+      <material name="wheel_dark"/>
+    </visual>
+    <visual name="rear_left_wheel">
+      <origin xyz="-0.10 0.105 0.04" rpy="1.57079632679 0 0"/>
+      <geometry>
+        <cylinder radius="0.04" length="0.03"/>
+      </geometry>
+      <material name="wheel_dark"/>
+    </visual>
+    <visual name="rear_right_wheel">
+      <origin xyz="-0.10 -0.105 0.04" rpy="1.57079632679 0 0"/>
+      <geometry>
+        <cylinder radius="0.04" length="0.03"/>
+      </geometry>
+      <material name="wheel_dark"/>
+    </visual>
+
+    <!-- The orange band marks +X (front); the teal disk marks the LiDAR's XY location. -->
+    <visual name="front_marker">
+      <origin xyz="0.137 0 0.322" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.025 0.20 0.004"/>
+      </geometry>
+      <material name="front_orange"/>
+    </visual>
+    <visual name="lidar_position_marker">
+      <origin xyz="0.07 0 0.322" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.025" length="0.004"/>
+      </geometry>
+      <material name="lidar_marker"/>
+    </visual>
+  </link>
+</robot>

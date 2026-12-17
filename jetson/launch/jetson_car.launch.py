@@ -34,11 +34,20 @@ def mapping_view():
                                         if display.get("Name") == name))
     vehicle_tf = next(display for display in nav["Visualization Manager"]["Displays"]
                       if display.get("Name") == "TF")
+    vehicle_tf["Enabled"] = False
+    vehicle_tf["Value"] = False
     vehicle_tf["Frames"] = {"All Enabled": False, "base_link": {"Value": True}}
     vehicle_tf["Show Arrows"] = False
     vehicle_tf["Show Axes"] = True
     vehicle_tf["Show Names"] = True
     manager["Displays"].append(vehicle_tf)
+    vehicle_model = next(display for display in nav["Visualization Manager"]["Displays"]
+                         if display.get("Name") == "RobotModel")
+    vehicle_model["Description Source"] = "File"
+    vehicle_model["Description File"] = str(WORKSPACE / "config/jetson_car.urdf")
+    vehicle_model["Enabled"] = True
+    vehicle_model["Value"] = True
+    manager["Displays"].append(vehicle_model)
     manager["Views"] = nav["Visualization Manager"]["Views"]
     view["Panels"] = [panel for panel in view["Panels"]
                        if not panel["Class"].startswith("slam_toolbox::")]
