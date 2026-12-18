@@ -16,6 +16,7 @@
 ******************************************************************************************** */
 
 #include "rf2o_laser_odometry/CLaserOdometry2D.hpp"
+#include <cmath>
 
 namespace rf2o {
 
@@ -86,7 +87,10 @@ void CLaserOdometry2D::init(const sensor_msgs::msg::LaserScan& scan,
 
   // Get the initial laser pose assuming laser is fixed with respect the base_link
   laser_pose_    = robot_initial_pose * laser_pose_on_robot_;
-  laser_oldpose_ = laser_oldpose_;
+  laser_oldpose_ = laser_pose_;
+  robot_pose_ = robot_initial_pose;
+  robot_oldpose_ = robot_initial_pose;
+  lin_speed = lateral_speed = ang_speed = 0.0;
 
 
   // Init rf2o module (internal)
@@ -985,8 +989,9 @@ void CLaserOdometry2D::PoseUpdate()
   //-------------------------------------------------------------------------------------
   double time_inc_sec = (current_scan_time - last_odom_time).seconds();
   last_odom_time = current_scan_time;
-  lin_speed = acu_trans(0,2) / time_inc_sec;
-  //double lin_speed = sqrt( mrpt::math::square(robot_oldpose.x()-robot_pose.x()) + mrpt::math::square(robot_oldpose.y()-robot_pose.y()) )/time_inc_sec;
+  // Odometry twist is expressed in base_link, including the LiDAR mount offset.
+  const Eigen::Vector3d displacement = robot_pose_.rotation().transpose() *
+      (robot_pose_.translation() - robot_oldpose_.translation());
 
   double ang_inc = rf2o::getYaw(robot_pose_.rotation()) -
       rf2o::getYaw(robot_oldpose_.rotation());
@@ -996,7 +1001,16 @@ void CLaserOdometry2D::PoseUpdate()
   if (ang_inc < -3.14159)
     ang_inc += 2*3.14159;
 
-  ang_speed = ang_inc/time_inc_sec;
+  if (std::isfinite(time_inc_sec) && time_inc_sec > 0.0 && displacement.allFinite() && std::isfinite(ang_inc))
+  {
+    lin_speed = displacement.x() / time_inc_sec;
+    lateral_speed = displacement.y() / time_inc_sec;
+    ang_speed = ang_inc / time_inc_sec;
+  }
+  else
+  {
+    lin_speed = lateral_speed = ang_speed = 0.0;
+  }
   robot_oldpose_ = robot_pose_;
 
   //filter speeds
