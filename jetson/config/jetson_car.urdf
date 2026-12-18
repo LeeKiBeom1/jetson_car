@@ -1,0 +1,116 @@
+<?xml version="1.0"?>
+<robot name="jetson_car">
+  <material name="body_blue">
+    <color rgba="0.10 0.45 0.90 0.90" />
+  </material>
+  <material name="wheel_dark">
+    <color rgba="0.12 0.12 0.15 1.0" />
+  </material>
+  <material name="front_orange">
+    <color rgba="1.0 0.48 0.08 1.0" />
+  </material>
+  <material name="lidar_marker">
+    <color rgba="0.20 0.85 0.70 1.0" />
+  </material>
+  <!-- Visual geometry only. The existing map-to-base_link TF drives the model. -->
+  <link name="base_link">
+    <visual name="body">
+      <origin xyz="0 0 0.20" rpy="0 0 0" />
+      <geometry>
+        <box size="0.30 0.16 0.24" />
+      </geometry>
+      <material name="body_blue" />
+    </visual>
+  </link>
+  <link name="front_left_wheel">
+    <visual name="front_left_wheel">
+      <geometry>
+        <cylinder radius="0.04" length="0.03" />
+      </geometry>
+      <material name="wheel_dark" />
+    </visual>
+  </link>
+  <joint name="front_left_wheel_joint" type="fixed">
+    <parent link="base_link" />
+    <child link="front_left_wheel" />
+    <origin xyz="0.10 0.105 0.04" rpy="1.57079632679 0 0" />
+  </joint>
+  <link name="front_right_wheel">
+    <visual name="front_right_wheel">
+      <geometry>
+        <cylinder radius="0.04" length="0.03" />
+      </geometry>
+      <material name="wheel_dark" />
+    </visual>
+  </link>
+  <joint name="front_right_wheel_joint" type="fixed">
+    <parent link="base_link" />
+    <child link="front_right_wheel" />
+    <origin xyz="0.10 -0.105 0.04" rpy="1.57079632679 0 0" />
+  </joint>
+  <link name="rear_left_wheel">
+    <visual name="rear_left_wheel">
+      <geometry>
+        <cylinder radius="0.04" length="0.03" />
+      </geometry>
+      <material name="wheel_dark" />
+    </visual>
+  </link>
+  <joint name="rear_left_wheel_joint" type="fixed">
+    <parent link="base_link" />
+    <child link="rear_left_wheel" />
+    <origin xyz="-0.10 0.105 0.04" rpy="1.57079632679 0 0" />
+  </joint>
+  <link name="rear_right_wheel">
+    <visual name="rear_right_wheel">
+      <geometry>
+        <cylinder radius="0.04" length="0.03" />
+      </geometry>
+      <material name="wheel_dark" />
+    </visual>
+  </link>
+  <joint name="rear_right_wheel_joint" type="fixed">
+    <parent link="base_link" />
+    <child link="rear_right_wheel" />
+    <origin xyz="-0.10 -0.105 0.04" rpy="1.57079632679 0 0" />
+  </joint>
+  <link name="front_bumper">
+    <visual name="front_bumper">
+      <geometry>
+        <box size="0.02 0.25 0.24" />
+      </geometry>
+      <material name="front_orange" />
+    </visual>
+  </link>
+  <joint name="front_bumper_joint" type="fixed">
+    <parent link="base_link" />
+    <child link="front_bumper" />
+    <origin xyz="0.14 0 0.20" rpy="0 0 0" />
+  </joint>
+  <link name="rear_bumper">
+    <visual name="rear_bumper">
+      <geometry>
+        <box size="0.02 0.25 0.24" />
+      </geometry>
+      <material name="body_blue" />
+    </visual>
+  </link>
+  <joint name="rear_bumper_joint" type="fixed">
+    <parent link="base_link" />
+    <child link="rear_bumper" />
+    <origin xyz="-0.14 0 0.20" rpy="0 0 0" />
+  </joint>
+  <link name="lidar_position_marker">
+    <visual name="lidar_position_marker">
+      <geometry>
+        <cylinder radius="0.025" length="0.004" />
+      </geometry>
+      <material name="lidar_marker" />
+    </visual>
+  </link>
+  <joint name="lidar_position_marker_joint" type="fixed">
+    <parent link="base_link" />
+    <child link="lidar_position_marker" />
+    <origin xyz="0.07 0 0.322" rpy="0 0 0" />
+  </joint>
+</robot>
