@@ -5,7 +5,7 @@ private enum DriveMode: String {
     case pwm = "PWM"
     case rpm = "RPM"
 
-    var limit: Int { self == .rpm ? 15 : 100 }
+    var limit: Int { self == .rpm ? 35 : 100 }
     var unit: String { self == .rpm ? " RPM" : "%" }
 }
 

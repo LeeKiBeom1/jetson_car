@@ -127,7 +127,7 @@ private:
     const bool rpm = line_.rfind("RPM ", 0) == 0;
     if (!rpm && line_.rfind("PWM ", 0) != 0) { return; }
     const auto mode = rpm ? DriveMode::Rpm : DriveMode::Pwm;
-    const int limit = rpm ? 150 : 1000;
+    const int limit = rpm ? 350 : 1000;
     std::istringstream input(line_.substr(sizeof("PWM ") - 1));
     std::vector<int32_t> values;
     std::string token;

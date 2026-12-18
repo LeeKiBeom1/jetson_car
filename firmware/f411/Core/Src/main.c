@@ -46,8 +46,8 @@ typedef enum
 // 12 pulses per motor revolution, x4 decoding, 90:1 gearbox.
 #define COUNTS_PER_WHEEL_REV (12U * 4U * 90U)
 #define MAX_PWM_TENTHS 1000
-#define MAX_TARGET_RPM_TENTHS 150
-#define PI_PWM_LIMIT_TENTHS 200U
+#define MAX_TARGET_RPM_TENTHS 350
+#define PI_PWM_LIMIT_TENTHS 400U
 
 /* USER CODE END PD */
 

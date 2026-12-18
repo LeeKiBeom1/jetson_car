@@ -156,7 +156,7 @@ private:
   void on_drive(const Targets & message, DriveMode mode)
   {
     const auto & values = message.data;
-    const int limit = mode == DriveMode::Rpm ? 150 : 1000;
+    const int limit = mode == DriveMode::Rpm ? 350 : 1000;
     if (values.size() != 4 ||
       std::any_of(values.begin(), values.end(), [limit](int32_t value) {
         return value < -limit || value > limit;
