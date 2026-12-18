@@ -37,6 +37,7 @@ final class DriveWindow: NSWindow, NSWindowDelegate {
     var measured = [String: (String, TimeInterval)]()
     var applied = [String: (String, TimeInterval)]()
     var lastTick = ProcessInfo.processInfo.systemUptime
+    let holdInterval = 0.05
     var nextHold = 0.0
     var ackDeadline: TimeInterval?
     var nextLog = 0.0
@@ -122,7 +123,7 @@ final class DriveWindow: NSWindow, NSWindowDelegate {
         }
         let now = ProcessInfo.processInfo.systemUptime
         ackDeadline = now + 0.35
-        nextHold = now + 0.1
+        nextHold = now + holdInterval
         let values = targetValues().map { String($0) }.joined(separator: " ")
         send("\(mode.rawValue) \(values)")
     }
@@ -215,7 +216,7 @@ final class DriveWindow: NSWindow, NSWindowDelegate {
         receive(now)
         if active != nil && configuredTarget > 0 && now >= nextHold {
             send("HOLD")
-            nextHold = now + 0.1
+            nextHold = now + holdInterval
         }
         speeds.stringValue = "실측 RPM   \(wheelReadings(measured, now: now))"
         outputs.stringValue = "적용 PWM%   \(wheelReadings(applied, now: now))"
