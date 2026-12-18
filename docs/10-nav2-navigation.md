@@ -1,0 +1,16 @@
+# 작업 10번. Nav2 목표점 자율주행
+
+- 작성일 2026-12-18
+- 목적: 저장된 복도 지도에서 차량 위치를 추정하고 RViz에서 지정한 목표까지 자동 주행한다.
+
+## 협의 및 구현 계획
+
+- 기존 지도 `hallway`와 AMCL 위치 추정, LiDAR, RF2O, 차량 모델, STM32 PI 제어 및 `cmd_vel_to_rpm`을 재사용한다. 맥의 `python3 keyboard_drive.py --ssh jetson@10.10.16.180 --navigation hallway`로 통합 실행한다.
+- 수동 주행과 독립된 자동 제어 모드를 사용한다. 2D Pose Estimate를 지정하고 실제 지도, 센서·오도메트리, STM32 PONG·STOP 및 `map → base_link` TF를 확인한 뒤 Nav2를 시작한다. RViz Nav2 Goal로 가까운 목표를 지정한다.
+- NavFn으로 전역 경로를 계산하고 메카넘 차량에 맞춘 DWB 제어기로 전후·좌우·회전 속도를 만든다. 지도 격자 0.05 m, 차량 실제 외곽 0.30×0.25 m 및 여유 0.02 m를 반영한다. 초기 시험 속도 상한은 x/y 절대값 0.08 m/s, 합성 이동 속도 0.10 m/s, 각속도 0.25 rad/s이다. 목표 위치 허용 오차 0.10 m, 방향 허용 오차 0.20 rad이다.
+- 이전 RF2O 코드가 횡이동 속도를 항상 0으로 발행한다는 점을 확인했다. 기존 차량 중심 위치·방향 TF를 유지하고, 서로 다른 스캔 시점의 `base_link` 위치 변화에서 차량 기준 전후 및 좌우 속도를 계산한다. 잘못된 스캔 시간 차에서는 0 속도를 발행한다.
+- 전역·국소 Costmap에 LiDAR 장애물층과 차량 외곽을 적용한다. 초기 Nav2 시험에는 경로 추종과 1 Hz 경로 재계획을 사용하고, 별도 자동 복구 이동은 설정하지 않는다. Collision Monitor를 최종 `/cmd_vel` 앞에 두고 차량 주변에 가까운 장애물이 있거나 스캔이 끊기면 속도를 0으로 제한한다.
+- 자율주행 세션은 맥에서 200ms마다 연결 유지 신호를 보내며 젯슨에서 1.5초간 수신되지 않거나 SSH 세션 종료 시 실행한 노드를 종료한다. 기존 변환 노드와 STM32의 속도 입력 타임아웃을 유지한다. RViz Nav2 패널에서 주행 취소할 수 있게 한다.
+- 모의 환경 또는 실제 센서에서 모터 출력 없이 Nav2 경로 계산 및 속도 명령을 확인한 뒤 사용자가 준비한 실제 공간에서 짧은 목표를 실차 시험한다. 정량 위치 오차 및 장애물 회피 성능은 별도 실험이 필요하다.
+
+참고: [Nav2 DWB 설정](https://docs.nav2.org/jazzy/configuration_and_development/configuration_guide/controller_plugins/dwb_controller/), [Collision Monitor 설정](https://docs.nav2.org/jazzy/configuration_and_development/configuration_guide/core_servers/collision_monitor/configuring_collision_monitor_node/), [Nav2 Behavior Trees](https://docs.nav2.org/jazzy/getting_started/nav2_behavior_trees/).

@@ -26,7 +26,7 @@ from launch_ros.actions import Node
 WORKSPACE = Path(__file__).resolve().parents[1]
 
 
-def mapping_view():
+def mapping_view(navigation=False):
     slam_dir = Path(get_package_share_directory("slam_toolbox"))
     nav_dir = Path(get_package_share_directory("nav2_bringup"))
     view = yaml.safe_load((slam_dir / "config/slam_toolbox_default.rviz").read_text())
@@ -58,6 +58,17 @@ def mapping_view():
     current_view["Scale"] = 100.0
     view["Panels"] = [panel for panel in view["Panels"]
                        if not panel["Class"].startswith("slam_toolbox::")]
+    if navigation:
+        for group_name, display_names in (("Global Planner", ("Global Costmap", "Path")),
+                                         ("Controller", ("Local Costmap", "Local Plan", "Polygon"))):
+            group = next(display for display in nav["Visualization Manager"]["Displays"]
+                         if display.get("Name") == group_name)
+            group["Displays"] = [display for display in group["Displays"]
+                                 if display.get("Name") in display_names]
+            manager["Displays"].append(group)
+        manager["Tools"] = nav["Visualization Manager"]["Tools"]
+        view["Panels"].append(next(panel for panel in nav["Panels"]
+                                   if panel["Class"] == "nav2_rviz_plugins/Navigation 2"))
     config = tempfile.NamedTemporaryFile(mode="w", suffix=".rviz")
     yaml.safe_dump(view, config, sort_keys=False)
     config.flush()
@@ -103,12 +114,17 @@ def save_map(name):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("localization_map", default_value=""),
+        DeclareLaunchArgument("navigation_map", default_value=""),
         OpaqueFunction(function=launch_setup),
     ])
 
 
 def launch_setup(context):
     localization = LaunchConfiguration("localization_map").perform(context)
+    navigation = LaunchConfiguration("navigation_map").perform(context)
+    if navigation and localization:
+        raise RuntimeError("Select localization_map or navigation_map, not both")
+    localization = navigation or localization
     tf = Node(package="tf2_ros", executable="static_transform_publisher",
               arguments=["--x", "0.07", "--y", "0", "--z", "0", "--roll", "0",
                          "--pitch", "0", "--yaw", "0", "--frame-id", "base_link",
@@ -138,11 +154,12 @@ def launch_setup(context):
             PythonLaunchDescriptionSource(str(Path(get_package_share_directory("slam_toolbox")) /
                                               "launch/online_async_launch.py")),
             launch_arguments={"slam_params_file": str(WORKSPACE / "config/slam_toolbox.yaml")}.items())
-    bridge = Node(package="stm32_bridge", executable="serial_bridge")
+    bridge = Node(package="stm32_bridge", executable="serial_bridge",
+                  parameters=[{"control_source": "cmd_vel" if navigation else "manual"}])
     robot_model = Node(package="robot_state_publisher", executable="robot_state_publisher",
                        parameters=[{"robot_description": (WORKSPACE / "config/jetson_car.urdf").read_text()}])
     rviz = Node(package="rviz2", executable="rviz2",
-                arguments=["-d", mapping_view()],
+                arguments=["-d", mapping_view(bool(navigation))],
                 additional_env={"DISPLAY": ":1.0", "XAUTHORITY": str(Path.home() / ".Xauthority")})
 
     # RF2O initializes its laser pose on the first scan, so delay the scanner
@@ -155,7 +172,10 @@ def launch_setup(context):
             return []
         if event.returncode != 0:
             return [EmitEvent(event=Shutdown(reason="TF/RF2O initialization failed"))]
-        return [lidar, map_provider, rviz]
+        actions = [lidar, map_provider, rviz]
+        if navigation:
+            actions.append(navigation_gate)
+        return actions
 
     def stop_on_failure(event, context):
         if context.is_shutdown:
@@ -163,10 +183,45 @@ def launch_setup(context):
         return [EmitEvent(event=Shutdown(reason="Required node exited"))]
 
     handlers = [RegisterEventHandler(OnProcessExit(target_action=gate, on_exit=start_mapping))]
-    for node in (tf, rf2o, lidar, bridge, robot_model):
+    required_nodes = [tf, rf2o, lidar, bridge, robot_model]
+    if navigation:
+        navigation_gate = ExecuteProcess(cmd=[sys.executable, "-B", str(Path(__file__).resolve()),
+                                              "--wait-for-navigation"], output="screen")
+        nav_nodes = navigation_nodes()
+
+        def start_navigation(event, context):
+            if context.is_shutdown:
+                return []
+            if event.returncode != 0:
+                return [EmitEvent(event=Shutdown(reason="Navigation initialization failed"))]
+            return nav_nodes
+
+        handlers.append(RegisterEventHandler(OnProcessExit(target_action=navigation_gate,
+                                                           on_exit=start_navigation)))
+        required_nodes.extend([rviz, *nav_nodes])
+    for node in required_nodes:
         handlers.append(RegisterEventHandler(OnProcessExit(target_action=node,
             on_exit=stop_on_failure)))
     return [*handlers, tf, rf2o, bridge, robot_model, gate]
+
+
+def navigation_nodes():
+    params = str(WORKSPACE / "config/navigation.yaml")
+    planner = Node(package="nav2_planner", executable="planner_server", name="planner_server",
+                   parameters=[params])
+    controller = Node(package="nav2_controller", executable="controller_server", name="controller_server",
+                      parameters=[params], remappings=[("cmd_vel", "cmd_vel_nav")])
+    collision_monitor = Node(package="nav2_collision_monitor", executable="collision_monitor",
+                             name="collision_monitor", parameters=[params])
+    navigator = Node(package="nav2_bt_navigator", executable="bt_navigator", name="bt_navigator",
+                     parameters=[params, {"default_nav_to_pose_bt_xml":
+                                          str(WORKSPACE / "config/navigate_to_pose.xml")}])
+    lifecycle = Node(package="nav2_lifecycle_manager", executable="lifecycle_manager",
+                     name="lifecycle_manager_navigation",
+                     parameters=[{"autostart": True, "node_names": ["planner_server", "controller_server",
+                                                                   "collision_monitor", "bt_navigator"]}])
+    converter = Node(package="stm32_bridge", executable="cmd_vel_to_rpm")
+    return [planner, controller, collision_monitor, navigator, lifecycle, converter]
 
 
 def wait_for_rf2o():
@@ -218,10 +273,11 @@ def wait_for_mapping(process, localization=None):
         deadline = time.monotonic() + (180 if localization else 35)
         next_request = 0.0
         while time.monotonic() < deadline:
-            if process.poll() is not None:
-                raise RuntimeError("ROS launch stopped before initialization")
-            if select.select([sys.stdin], [], [], 0)[0]:
-                raise RuntimeError("SSH input closed during startup")
+            if process is not None:
+                if process.poll() is not None:
+                    raise RuntimeError("ROS launch stopped before initialization")
+                if select.select([sys.stdin], [], [], 0)[0]:
+                    raise RuntimeError("SSH input closed during startup")
             rclpy.spin_once(node, timeout_sec=0.1)
             if {"scan", "odom", "map", "PONG", "OK STOP"} <= received:
                 if not localization or buffer.can_transform("map", "base_link", Time()):
@@ -244,7 +300,26 @@ def wait_for_mapping(process, localization=None):
         rclpy.shutdown()
 
 
-def run_session(localization=None):
+def monitor_navigation_session(process):
+    last_heartbeat = time.monotonic()
+    pending = b""
+    while process.poll() is None:
+        if select.select([sys.stdin], [], [], 0.1)[0]:
+            chunk = os.read(sys.stdin.fileno(), 4096)
+            if not chunk:
+                return 0
+            lines = (pending + chunk).split(b"\n")
+            pending = lines.pop()
+            if len(pending) > 1024:
+                raise RuntimeError("Invalid navigation session input")
+            if b"KEEP" in lines:
+                last_heartbeat = time.monotonic()
+        if time.monotonic() - last_heartbeat >= 1.5:
+            raise RuntimeError("Navigation session heartbeat lost; stopping navigation")
+    return process.returncode
+
+
+def run_session(localization=None, navigation=None):
     # The relay owns SSH stdin/stdout. ROS launch logs go to stderr so they
     # cannot be mistaken for drive telemetry.
     for device in ("/dev/ttyUSB0", "/dev/ttyACM0"):
@@ -255,16 +330,22 @@ def run_session(localization=None):
             raise RuntimeError(f"Device already in use: {device}")
 
     launch_command = ["ros2", "launch", str(Path(__file__).resolve())]
-    if localization:
-        saved_map = map_path(localization).with_suffix(".yaml")
+    map_name = navigation or localization
+    if map_name:
+        saved_map = map_path(map_name).with_suffix(".yaml")
         if not saved_map.is_file():
             raise RuntimeError(f"Saved map not found: {saved_map}")
-        launch_command.append("localization_map:=" + localization)
+        argument = "navigation_map" if navigation else "localization_map"
+        launch_command.append(argument + ":=" + map_name)
     process = subprocess.Popen(launch_command,
                                stdin=subprocess.DEVNULL, stdout=sys.stderr,
                                stderr=sys.stderr, start_new_session=True)
     relay = None
     try:
+        if navigation:
+            print("Navigation session started. Set the initial pose in RViz, then wait for Navigation 2 to activate.",
+                  file=sys.stderr, flush=True)
+            return monitor_navigation_session(process)
         wait_for_mapping(process, localization)
         relay = subprocess.Popen([str(WORKSPACE / "install/stm32_bridge/lib/stm32_bridge/keyboard_relay")])
         while relay.poll() is None and process.poll() is None:
@@ -289,19 +370,24 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--wait-for-rf2o"]:
             sys.exit(wait_for_rf2o())
+        if sys.argv[1:] == ["--wait-for-navigation"]:
+            wait_for_mapping(None, localization=True)
+            sys.exit(0)
         parser = argparse.ArgumentParser(description=__doc__)
         mode = parser.add_mutually_exclusive_group(required=True)
         mode.add_argument("--session", action="store_true")
         mode.add_argument("--save-map", metavar="MAP")
-        parser.add_argument("--localization", metavar="MAP")
+        driving_mode = parser.add_mutually_exclusive_group()
+        driving_mode.add_argument("--localization", metavar="MAP")
+        driving_mode.add_argument("--navigation", metavar="MAP")
         args = parser.parse_args()
-        if args.localization and not args.session:
-            parser.error("--localization requires --session")
+        if (args.localization is not None or args.navigation is not None) and not args.session:
+            parser.error("--localization and --navigation require --session")
         if args.save_map:
             sys.exit(save_map(args.save_map))
         signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
         signal.signal(signal.SIGHUP, lambda *_: signal.raise_signal(signal.SIGINT))
-        sys.exit(run_session(args.localization))
+        sys.exit(run_session(args.localization, args.navigation))
     except (OSError, RuntimeError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
         print(error, file=sys.stderr)
         sys.exit(1)
