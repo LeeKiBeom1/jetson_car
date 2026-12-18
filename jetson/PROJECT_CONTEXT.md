@@ -21,3 +21,10 @@
 ## 남은 검증
 
 컵을 대상으로 한 단일 실기 검증에서 계산한 직선거리 약 0.181 m와 실측 약 0.25 m 사이에 약 0.07 m 차이가 있었다. 검출 상자 중심의 깊이 샘플링 정확도를 추가로 검증해야 한다. 객체 추적 ID는 아직 구현되지 않았다.
+
+## 주행 및 지도 작업 (2026-12-18)
+
+- 맥의 `firmware/f411/keyboard_drive.py`와 젯슨의 `launch/jetson_car.launch.py`로 STM32 브리지, LiDAR, RF2O, RViz, SLAM 또는 AMCL을 통합 실행한다.
+- RViz는 `config/jetson_car.urdf`로 차체 및 네 바퀴를 표시한다. 차량의 위치와 방향은 기존 TF를 사용한다.
+- 복도 지도는 젯슨의 `maps/hallway.pgm`, `maps/hallway.yaml`에 저장했다. Map Server 및 AMCL 위치 추정 모드의 실차 주행을 확인했다. 실행 중인 매핑의 저장은 `--save-map hallway`, 기존 지도 위치 추정은 `--localization hallway`로 실행한다.
+- 관련 작업 기록은 [매핑 통합 실행](../docs/05-mapping-drive-launch.md), [지도 저장 및 위치 추정](../docs/07-map-save-localization.md)에 있다. Nav2 목표점 자율주행과 PI 속도 제어는 남은 개발 범위이다.
