@@ -14,3 +14,9 @@
 - 모의 환경 또는 실제 센서에서 모터 출력 없이 Nav2 경로 계산 및 속도 명령을 확인한 뒤 사용자가 준비한 실제 공간에서 짧은 목표를 실차 시험한다. 정량 위치 오차 및 장애물 회피 성능은 별도 실험이 필요하다.
 
 참고: [Nav2 DWB 설정](https://docs.nav2.org/jazzy/configuration_and_development/configuration_guide/controller_plugins/dwb_controller/), [Collision Monitor 설정](https://docs.nav2.org/jazzy/configuration_and_development/configuration_guide/core_servers/collision_monitor/configuring_collision_monitor_node/), [Nav2 Behavior Trees](https://docs.nav2.org/jazzy/getting_started/nav2_behavior_trees/).
+
+## 1차 실기 및 수정 계획
+
+- Nav2 4개 관리 노드 활성화, AMCL 초기 위치 지정 및 0.4 m 전방 경로 계산 성공(14개 경로점, 결과 코드 0). RViz 목표 입력 후 STM32 RPM 전송을 확인했다.
+- 주행 중 RF2O TF의 낮은 갱신률로 Collision Monitor 시간 보정이 반복 실패하고 스캔 지연 경고(약 0.53~0.65초)와 속도 입력 타임아웃이 발생했다. 실기 세션을 종료했다.
+- 저속 시험 조건에서 고정된 라이다의 차량 기준 변환을 사용하도록 base_shift_correction을 false로 바꾼다. 스캔 유효 시간 0.5초를 유지하고 보정 생략에 따른 이동 여유를 반영해 정지 영역을 각 방향 0.05 m 확장한다. 고속 적용 전에는 별도 검증이 필요하다.

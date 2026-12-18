@@ -163,12 +163,12 @@ collision_monitor:
     transform_tolerance: 0.3
     source_timeout: 0.5
     stop_pub_timeout: 2.0
-    base_shift_correction: true
+    base_shift_correction: false
     state_topic: collision_monitor_state
     polygons: ["StopZone"]
     StopZone:
       type: polygon
-      points: "[[0.25, 0.225], [0.25, -0.225], [-0.25, -0.225], [-0.25, 0.225]]"
+      points: "[[0.30, 0.275], [0.30, -0.275], [-0.30, -0.275], [-0.30, 0.275]]"
       action_type: stop
       min_points: 3
       enabled: true
