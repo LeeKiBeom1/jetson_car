@@ -78,7 +78,7 @@ def save_map(name):
     if yaml_path.exists() or image_path.exists():
         raise RuntimeError(f"Map already exists: {name}; choose a new name")
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".map-save-") as directory:
         temporary = Path(directory) / name
         subprocess.run(["ros2", "run", "nav2_map_server", "map_saver_cli",
                         "-t", "/map", "-f", str(temporary), "--fmt", "pgm",

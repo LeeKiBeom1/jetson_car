@@ -16,7 +16,7 @@ __pycache__/
 
 # Local experiments, recordings and model weights
 /benchmarks/
-/maps/
+/maps/.map-save-*/
 *.mcap
 *.db3
 *.bag
