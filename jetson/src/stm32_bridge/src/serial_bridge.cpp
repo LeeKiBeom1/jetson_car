@@ -7,6 +7,7 @@
 #include <system_error>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -64,7 +65,25 @@ public:
   bool send(const std::string & command) const
   {
     const auto line = command + "\r\n";
-    return ::write(fd_, line.data(), line.size()) == static_cast<ssize_t>(line.size());
+    const auto deadline = Clock::now() + 20ms;
+    size_t sent = 0;
+    while (sent < line.size() && Clock::now() < deadline) {
+      const auto count = ::write(fd_, line.data() + sent, line.size() - sent);
+      if (count > 0) {
+        sent += static_cast<size_t>(count);
+        continue;
+      }
+      if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        return false;
+      }
+      pollfd writable{fd_, POLLOUT, 0};
+      const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+      if (remaining <= 0ms) { break; }
+      const auto ready = ::poll(&writable, 1, static_cast<int>(remaining.count()));
+      if (ready < 0 && errno == EINTR) { continue; }
+      if (ready <= 0 || (writable.revents & (POLLERR | POLLHUP | POLLNVAL))) { break; }
+    }
+    return sent == line.size();
   }
 
   ssize_t read(char * buffer, size_t size) const
