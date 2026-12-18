@@ -15,10 +15,13 @@ from serial_drive_test import SerialLink, open_serial
 
 
 @contextmanager
-def open_ssh(host, mapping=False):
+def open_ssh(host, mapping=False, localization=None):
+    integrated = mapping or localization is not None
     program = ("python3 -B ~/jetson_car/jetson/launch/jetson_car.launch.py --session"
-               if mapping else
+               if integrated else
                "~/jetson_car/jetson/install/stm32_bridge/lib/stm32_bridge/keyboard_relay")
+    if localization is not None:
+        program += " --localization " + localization
     command = (
         "source /opt/ros/jazzy/setup.bash && "
         "source ~/jetson_car/jetson/install/setup.bash && "
@@ -35,12 +38,14 @@ def open_ssh(host, mapping=False):
             remote.close()
             link = SerialLink(local.fileno())
             try:
-                deadline = time.monotonic() + 45
+                deadline = time.monotonic() + (195 if localization else 45)
                 while time.monotonic() < deadline:
                     if b"READY" in link.read_lines(0.25):
                         break
+                    if process.poll() is not None:
+                        raise RuntimeError(f"SSH session ended with status {process.returncode}")
                 else:
-                    raise TimeoutError("No mapping/relay response." if mapping else
+                    raise TimeoutError("No mapping/localization relay response." if integrated else
                                        "No relay response. Start serial_bridge on the Jetson.")
                 yield link
             finally:
@@ -49,7 +54,7 @@ def open_ssh(host, mapping=False):
                 except OSError:
                     pass
                 try:
-                    process.wait(timeout=25 if mapping else 2)
+                    process.wait(timeout=25 if integrated else 2)
                 except subprocess.TimeoutExpired:
                     process.terminate()
                     process.wait(timeout=2)
@@ -68,16 +73,30 @@ def main():
     connection = parser.add_mutually_exclusive_group(required=True)
     connection.add_argument("port", nargs="?", help="ST-LINK USB serial device")
     connection.add_argument("--ssh", metavar="USER@HOST", help="Jetson SSH destination")
-    parser.add_argument("--mapping", action="store_true", help="Start and stop the mapping stack with the driving window")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--mapping", action="store_true", help="Start and stop the mapping stack with the driving window")
+    mode.add_argument("--localization", metavar="MAP", help="Load a saved map and start localization")
+    mode.add_argument("--save-map", metavar="MAP", help="Save the running mapping session to the Jetson")
     args = parser.parse_args()
-    if args.mapping and not args.ssh:
-        parser.error("--mapping requires --ssh")
+    if (args.mapping or args.localization is not None or args.save_map is not None) and not args.ssh:
+        parser.error("Mapping, localization and map saving require --ssh")
+    map_name = args.localization if args.localization is not None else args.save_map
+    if map_name is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", map_name):
+        parser.error("Map name must contain only letters, numbers, underscores or hyphens")
     if args.ssh and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*", args.ssh):
         parser.error("--ssh expects USER@HOST")
     window = Path(__file__).with_name("KeyboardDrive.swift")
     try:
+        if args.save_map:
+            command = (
+                "source /opt/ros/jazzy/setup.bash && "
+                "source ~/jetson_car/jetson/install/setup.bash && "
+                "exec python3 -B ~/jetson_car/jetson/launch/jetson_car.launch.py --save-map " + args.save_map
+            )
+            return subprocess.call(["ssh", "-T", "-o", "StrictHostKeyChecking=yes", "-o",
+                                    "ConnectTimeout=5", args.ssh, command])
         if args.ssh:
-            with open_ssh(args.ssh, args.mapping) as link:
+            with open_ssh(args.ssh, args.mapping, args.localization) as link:
                 return run_window(link, window)
         with open_serial(args.port) as link:
             link.request("PING", "PONG")
