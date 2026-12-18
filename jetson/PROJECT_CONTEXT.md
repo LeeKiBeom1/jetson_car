@@ -27,4 +27,17 @@
 - 맥의 `firmware/f411/keyboard_drive.py`와 젯슨의 `launch/jetson_car.launch.py`로 STM32 브리지, LiDAR, RF2O, RViz, SLAM 또는 AMCL을 통합 실행한다.
 - RViz는 `config/jetson_car.urdf`로 차체 및 네 바퀴를 표시한다. 차량의 위치와 방향은 기존 TF를 사용한다.
 - 복도 지도는 젯슨의 `maps/hallway.pgm`, `maps/hallway.yaml`에 저장했다. Map Server 및 AMCL 위치 추정 모드의 실차 주행을 확인했다. 실행 중인 매핑의 저장은 `--save-map hallway`, 기존 지도 위치 추정은 `--localization hallway`로 실행한다.
-- 관련 작업 기록은 [매핑 통합 실행](../docs/05-mapping-drive-launch.md), [지도 저장 및 위치 추정](../docs/07-map-save-localization.md)에 있다. Nav2 목표점 자율주행과 PI 속도 제어는 남은 개발 범위이다.
+- 관련 작업 기록은 [매핑 통합 실행](../docs/05-mapping-drive-launch.md), [지도 저장 및 위치 추정](../docs/07-map-save-localization.md)에 있다. Nav2 목표점 자율주행은 남은 개발 범위이다.
+
+## PI 속도 제어 (2026-12-18)
+
+- STM32 내부에 바퀴별 PI 속도 제어를 추가하고 기존 PWM 모드와 RPM 모드를 `M` 키로 전환한다. 젯슨은 `/stm32/pwm` 및 `/stm32/rpm`을 중계한다.
+- 초기 시험 범위는 목표 0~15 RPM, PI 출력 상한 20%이다. 바퀴를 공중에 띄운 상태에서 5·10·15 RPM 목표 추종, 기존 PWM 제어 및 정지 동작을 확인했다.
+- 전원 켠 바닥 주행에서 전진·후진 목표 5·10·15 RPM 추종과 정지를 확인했다. 최대 적용 PWM은 19.8%였으며 더 높은 목표 RPM 또는 다른 부하 조건은 추가 검증 대상이다. 자세한 결과는 [PI 속도 제어 작업 기록](../docs/08-pi-speed-control.md)에 있다.
+- 추가 바닥 시험으로 최대 목표 RPM을 35, PI 출력 상한을 40%로 확장했다. 최종 전진·후진 35 RPM 시험(각 5초 이상)에서 네 바퀴 목표 추종과 정지를 확인했으며 사용자 주행 속도 만족을 확인했다.
+
+## 차량 속도 명령 변환 (2026-12-18)
+
+- `stm32_bridge/cmd_vel_to_rpm`이 `/cmd_vel`의 차량 기준 전후·좌우·회전 속도를 메카넘 운동학으로 바퀴별 목표 RPM으로 변환한다. 35 RPM을 넘는 조합은 동일 비율로 제한하며 자동 입력 `/stm32/auto_rpm`을 사용한다.
+- `serial_bridge`의 `control_source`로 수동 입력과 자동 입력을 배타적으로 선택한다. 자동 변환은 `launch/cmd_vel_control.launch.py`로 실행한다. 입력 타임아웃과 명시적 STOP 처리를 모의 및 실기 시험했다.
+- 바퀴를 띄운 실기에서 전후진·횡이동·회전·복합 명령을 검증했다. 바닥 궤적 및 Nav2 목표 주행 연동은 남은 작업이다. [작업 기록](../docs/09-cmd-vel-control.md)
