@@ -4,14 +4,17 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <stdexcept>
 #include <system_error>
 
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <termios.h>
 #include <unistd.h>
 
 #include "rclcpp/rclcpp.hpp"
+#include "rcl_interfaces/msg/parameter_descriptor.hpp"
 #include "std_msgs/msg/int32_multi_array.hpp"
 #include "std_msgs/msg/string.hpp"
 
@@ -35,6 +38,11 @@ public:
     fd_ = ::open(path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (fd_ < 0) {
       throw std::system_error(errno, std::generic_category(), "open " + path);
+    }
+    if (::flock(fd_, LOCK_EX | LOCK_NB) < 0) {
+      const int error = errno;
+      ::close(fd_);
+      throw std::system_error(error, std::generic_category(), "serial port already locked: " + path);
     }
     if (tcgetattr(fd_, &original_) == 0) {
       termios settings = original_;
@@ -108,12 +116,20 @@ public:
   : Node("serial_bridge"),
     port_(declare_parameter<std::string>("port", "/dev/ttyACM0"))
   {
+    rcl_interfaces::msg::ParameterDescriptor source_descriptor;
+    source_descriptor.description = "manual or cmd_vel; selected for the lifetime of this bridge";
+    source_descriptor.read_only = true;
+    const auto source = declare_parameter<std::string>("control_source", "manual", source_descriptor);
+    if (source != "manual" && source != "cmd_vel") {
+      throw std::invalid_argument("control_source must be manual or cmd_vel");
+    }
+    autonomous_ = source == "cmd_vel";
     replies_ = create_publisher<Message>("/stm32/reply", 10);
     telemetry_ = create_publisher<Message>("/stm32/telemetry", 10);
     requests_ = create_subscription<Message>(
       "/stm32/request", 10, [this](Message::ConstSharedPtr message) {
         if (message->data == "STOP") {
-          stop(false);
+          stop(autonomous_);
           return;
         }
         if (message->data != "PING") {
@@ -134,12 +150,17 @@ public:
       });
     auto qos = rclcpp::QoS(1);
     qos.lifespan(200ms);
-    pwm_drive_ = create_subscription<Targets>(
-      "/stm32/pwm", qos, [this](Targets::ConstSharedPtr message) {on_drive(*message, DriveMode::Pwm);});
-    rpm_drive_ = create_subscription<Targets>(
-      "/stm32/rpm", qos, [this](Targets::ConstSharedPtr message) {on_drive(*message, DriveMode::Rpm);});
+    if (autonomous_) {
+      rpm_drive_ = create_subscription<Targets>(
+        "/stm32/auto_rpm", qos, [this](Targets::ConstSharedPtr message) {on_drive(*message, DriveMode::Rpm);});
+    } else {
+      pwm_drive_ = create_subscription<Targets>(
+        "/stm32/pwm", qos, [this](Targets::ConstSharedPtr message) {on_drive(*message, DriveMode::Pwm);});
+      rpm_drive_ = create_subscription<Targets>(
+        "/stm32/rpm", qos, [this](Targets::ConstSharedPtr message) {on_drive(*message, DriveMode::Rpm);});
+    }
     timer_ = create_wall_timer(10ms, [this]() {poll_serial();});
-    RCLCPP_INFO(get_logger(), "Listening for PING on /stm32/request");
+    RCLCPP_INFO(get_logger(), "Control source: %s; listening for PING/STOP on /stm32/request", source.c_str());
   }
 
 private:
@@ -296,6 +317,7 @@ private:
   DriveMode mode_ = DriveMode::Pwm;
   std::vector<int32_t> target_;
   Clock::time_point drive_expires_{}, ack_deadline_{}, next_hold_{};
+  bool autonomous_ = false;
   bool driving_ = false;
   bool waiting_for_ack_ = false;
   bool require_zero_ = false;
