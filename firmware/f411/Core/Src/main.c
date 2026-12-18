@@ -34,6 +34,7 @@ typedef enum
 {
   SERIAL_MOTION_NONE,
   SERIAL_MOTION_PWM,
+  SERIAL_MOTION_RPM,
   SERIAL_MOTION_HOLD,
   SERIAL_MOTION_STOP
 } SerialMotionCommand;
@@ -44,6 +45,9 @@ typedef enum
 /* USER CODE BEGIN PD */
 // 12 pulses per motor revolution, x4 decoding, 90:1 gearbox.
 #define COUNTS_PER_WHEEL_REV (12U * 4U * 90U)
+#define MAX_PWM_TENTHS 1000
+#define MAX_TARGET_RPM_TENTHS 150
+#define PI_PWM_LIMIT_TENTHS 200U
 
 /* USER CODE END PD */
 
@@ -70,10 +74,10 @@ enum { FRONT_LEFT, FRONT_RIGHT, REAR_LEFT, REAR_RIGHT, WHEEL_COUNT };
 
 typedef struct
 {
-  int dutyTenths[WHEEL_COUNT];
-} PwmTargets;
+  int valuesTenths[WHEEL_COUNT];
+} DriveTargets;
 
-static volatile PwmTargets pendingTargets;
+static volatile DriveTargets pendingTargets;
 static volatile uint8_t pendingPings;
 static volatile SerialMotionCommand pendingMotionCommand;
 
@@ -94,7 +98,7 @@ static void MX_USART2_UART_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static SerialMotionCommand TakeSerialMotionCommand(PwmTargets *targets)
+static SerialMotionCommand TakeSerialMotionCommand(DriveTargets *targets)
 {
   if (pendingMotionCommand == SERIAL_MOTION_NONE)
   {
@@ -250,6 +254,7 @@ typedef struct
   int direction;
   int64_t measuredTenths;
   uint32_t dutyTenths;
+  float integralDutyTenths;
 } WheelControl;
 
 static void SendWheelSamples(const WheelControl controls[])
@@ -277,17 +282,50 @@ static void SendWheelSamples(const WheelControl controls[])
   HAL_UART_Transmit(&huart2, (const uint8_t *)telemetry, (uint16_t)used, 30U);
 }
 
-static void UpdatePwmControl(uint32_t now)
+// Both speed error and duty use tenths, so the gains are in %/RPM and %/(RPM*s).
+static float ClampPiDuty(float duty)
+{
+  if (duty < 0.0f)
+  {
+    return 0.0f;
+  }
+  if (duty > (float)PI_PWM_LIMIT_TENTHS)
+  {
+    return (float)PI_PWM_LIMIT_TENTHS;
+  }
+  return duty;
+}
+
+static uint32_t CalculatePiDuty(WheelControl *control, int target, int direction, uint32_t elapsedMs)
+{
+  const float kp = 0.7f;
+  const float ki = 2.0f;
+  const float error = (float)(direction * target) - (float)(direction * control->measuredTenths);
+  const float proportional = kp * error;
+  const float candidateIntegral = ClampPiDuty(control->integralDutyTenths +
+                                              ki * error * (float)elapsedMs / 1000.0f);
+  const float candidateOutput = proportional + candidateIntegral;
+
+  // Stop accumulating error when it would push the output farther into saturation.
+  if (!((candidateOutput > (float)PI_PWM_LIMIT_TENTHS && error > 0.0f) ||
+        (candidateOutput < 0.0f && error < 0.0f)))
+  {
+    control->integralDutyTenths = candidateIntegral;
+  }
+  return (uint32_t)(ClampPiDuty(proportional + control->integralDutyTenths) + 0.5f);
+}
+
+static void UpdateMotorControl(uint32_t now)
 {
   const uint32_t samplePeriodMs = 50U;
   const uint32_t debounceMs = 20U;
   const uint32_t linkTimeoutMs = 350U;
   static bool lastRawPress;
   static uint32_t lastButtonChange;
-  static bool active;
+  static SerialMotionCommand activeMode = SERIAL_MOTION_NONE;
   static uint32_t lastCommandAt;
   static uint32_t sampledAt;
-  static PwmTargets targets;
+  static DriveTargets targets;
   static WheelControl controls[WHEEL_COUNT];
 
   const bool pressed = HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == GPIO_PIN_RESET;
@@ -297,20 +335,28 @@ static void UpdatePwmControl(uint32_t now)
     lastButtonChange = now;
   }
 
-  PwmTargets received;
+  DriveTargets received;
   const SerialMotionCommand command = TakeSerialMotionCommand(&received);
+  const bool active = activeMode != SERIAL_MOTION_NONE;
+  const bool driveCommand = command == SERIAL_MOTION_PWM || command == SERIAL_MOTION_RPM;
+  const bool modeSwitch = active && driveCommand && command != activeMode;
   const bool linkTimedOut = active && now - lastCommandAt >= linkTimeoutMs;
-  if (command == SERIAL_MOTION_STOP || linkTimedOut || (active && pressed))
+  if (command == SERIAL_MOTION_STOP || linkTimedOut || (active && pressed) || modeSwitch)
   {
     for (size_t i = 0; i < WHEEL_COUNT; ++i)
     {
       SetWheelDuty(&wheels[i], 0U);
       controls[i].dutyTenths = 0U;
+      controls[i].integralDutyTenths = 0.0f;
     }
-    active = false;
+    activeMode = SERIAL_MOTION_NONE;
     if (command == SERIAL_MOTION_STOP)
     {
       SendCommandReply("OK STOP\r\n");
+    }
+    else if (modeSwitch)
+    {
+      SendCommandReply("ERR MODE SWITCH REQUIRES STOP\r\n");
     }
     else
     {
@@ -319,7 +365,7 @@ static void UpdatePwmControl(uint32_t now)
     return;
   }
 
-  if (command == SERIAL_MOTION_PWM)
+  if (driveCommand)
   {
     if (pressed || now - lastButtonChange < debounceMs)
     {
@@ -328,10 +374,10 @@ static void UpdatePwmControl(uint32_t now)
     }
     targets = received;
     lastCommandAt = now;
-    active = true;
-    SendCommandReply("OK PWM\r\n");
+    activeMode = command;
+    SendCommandReply(command == SERIAL_MOTION_RPM ? "OK RPM\r\n" : "OK PWM\r\n");
   }
-  else if (command == SERIAL_MOTION_HOLD && active)
+  else if (command == SERIAL_MOTION_HOLD && activeMode != SERIAL_MOTION_NONE)
   {
     lastCommandAt = now;
   }
@@ -352,11 +398,11 @@ static void UpdatePwmControl(uint32_t now)
     control->previousCount = count;
     control->measuredTenths = delta * 600000 / ((int64_t)COUNTS_PER_WHEEL_REV * elapsedMs);
 
-    if (!active)
+    if (activeMode == SERIAL_MOTION_NONE)
     {
       continue;
     }
-    const int target = targets.dutyTenths[i];
+    const int target = targets.valuesTenths[i];
     const int direction = target < 0 ? -1 : 1;
     if (target == 0 || (control->direction != 0 && control->direction != direction &&
         (control->dutyTenths != 0U || control->measuredTenths > 10 || control->measuredTenths < -10)))
@@ -364,6 +410,7 @@ static void UpdatePwmControl(uint32_t now)
       // Let the wheel slow below 1 RPM before reversing its drive direction.
       SetWheelDuty(wheel, 0U);
       control->dutyTenths = 0U;
+      control->integralDutyTenths = 0.0f;
       continue;
     }
     if (control->direction != direction)
@@ -371,8 +418,16 @@ static void UpdatePwmControl(uint32_t now)
       const GPIO_PinState reverse = wheel->forwardDir == GPIO_PIN_SET ? GPIO_PIN_RESET : GPIO_PIN_SET;
       HAL_GPIO_WritePin(GPIOB, wheel->dirPin, direction > 0 ? wheel->forwardDir : reverse);
       control->direction = direction;
+      control->integralDutyTenths = 0.0f;
     }
-    control->dutyTenths = (uint32_t)(direction * target);
+    if (activeMode == SERIAL_MOTION_RPM)
+    {
+      control->dutyTenths = CalculatePiDuty(control, target, direction, elapsedMs);
+    }
+    else
+    {
+      control->dutyTenths = (uint32_t)(direction * target);
+    }
     SetWheelDuty(wheel, control->dutyTenths);
   }
   SendWheelSamples(controls);
@@ -458,7 +513,7 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
     const uint32_t now = HAL_GetTick();
-    UpdatePwmControl(now);
+    UpdateMotorControl(now);
     ReplyToPing();
     if (now - lastEncoderSample < 50U)
     {
@@ -485,7 +540,7 @@ int main(void)
         SendWheelSpeed(wheel->name, delta * wheel->forwardSign, speedElapsedMs, COUNTS_PER_WHEEL_REV);
         encoderSamples[i].previousSpeedCount = count;
       }
-      UpdatePwmControl(HAL_GetTick());
+      UpdateMotorControl(HAL_GetTick());
     }
   }
   /* USER CODE END 3 */
@@ -883,8 +938,8 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-// Parse a signed duty in tenths of a percent.
-static bool ParsePwmValue(size_t *offset, int *duty)
+// Parse a signed target in tenths of a percent or tenths of an RPM.
+static bool ParseDriveValue(size_t *offset, int *target, int limit)
 {
   size_t i = *offset;
   const bool negative = i < commandLength && commandLine[i] == '-';
@@ -897,7 +952,7 @@ static bool ParsePwmValue(size_t *offset, int *duty)
   while (i < commandLength && commandLine[i] >= '0' && commandLine[i] <= '9')
   {
     value = value * 10 + commandLine[i++] - '0';
-    if (value > 1000 || i - start > 4U)
+    if (value > limit || i - start > 4U)
     {
       return false;
     }
@@ -906,12 +961,12 @@ static bool ParsePwmValue(size_t *offset, int *duty)
   {
     return false;
   }
-  *duty = negative ? -value : value;
+  *target = negative ? -value : value;
   *offset = i;
   return true;
 }
 
-static bool ParsePwmTargets(PwmTargets *targets)
+static bool ParseDriveTargets(DriveTargets *targets, int limit)
 {
   size_t offset = sizeof("PWM ") - 1U;
   for (size_t i = 0; i < WHEEL_COUNT; ++i)
@@ -920,7 +975,7 @@ static bool ParsePwmTargets(PwmTargets *targets)
     {
       return false;
     }
-    if (!ParsePwmValue(&offset, &targets->dutyTenths[i]))
+    if (!ParseDriveValue(&offset, &targets->valuesTenths[i], limit))
     {
       return false;
     }
@@ -941,18 +996,20 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     {
       if (commandLength == sizeof("STOP") - 1U && memcmp(commandLine, "STOP", commandLength) == 0)
       {
-        // A stop overrides any PWM request waiting for the main loop.
+        // A stop overrides any motion request waiting for the main loop.
         pendingMotionCommand = SERIAL_MOTION_STOP;
       }
       else if (commandLength > sizeof("PWM ") - 1U &&
-               memcmp(commandLine, "PWM ", sizeof("PWM ") - 1U) == 0 &&
-               pendingMotionCommand != SERIAL_MOTION_STOP)
+               pendingMotionCommand != SERIAL_MOTION_STOP &&
+               (memcmp(commandLine, "PWM ", sizeof("PWM ") - 1U) == 0 ||
+                memcmp(commandLine, "RPM ", sizeof("RPM ") - 1U) == 0))
       {
-        PwmTargets targets;
-        if (ParsePwmTargets(&targets))
+        const bool rpm = commandLine[0] == 'R';
+        DriveTargets targets;
+        if (ParseDriveTargets(&targets, rpm ? MAX_TARGET_RPM_TENTHS : MAX_PWM_TENTHS))
         {
           pendingTargets = targets;
-          pendingMotionCommand = SERIAL_MOTION_PWM;
+          pendingMotionCommand = rpm ? SERIAL_MOTION_RPM : SERIAL_MOTION_PWM;
         }
       }
       else if (commandLength == 4U && memcmp(commandLine, "HOLD", 4U) == 0 &&

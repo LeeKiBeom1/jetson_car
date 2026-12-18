@@ -19,6 +19,12 @@ namespace
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using Message = std_msgs::msg::String;
+enum class DriveMode { Pwm, Rpm };
+
+const char * mode_name(DriveMode mode)
+{
+  return mode == DriveMode::Rpm ? "RPM" : "PWM";
+}
 
 class SerialPort
 {
@@ -109,14 +115,16 @@ public:
       });
     auto qos = rclcpp::QoS(1);
     qos.lifespan(200ms);
-    drive_ = create_subscription<Pwm>(
-      "/stm32/pwm", qos, [this](Pwm::ConstSharedPtr message) {on_drive(*message);});
+    pwm_drive_ = create_subscription<Targets>(
+      "/stm32/pwm", qos, [this](Targets::ConstSharedPtr message) {on_drive(*message, DriveMode::Pwm);});
+    rpm_drive_ = create_subscription<Targets>(
+      "/stm32/rpm", qos, [this](Targets::ConstSharedPtr message) {on_drive(*message, DriveMode::Rpm);});
     timer_ = create_wall_timer(10ms, [this]() {poll_serial();});
     RCLCPP_INFO(get_logger(), "Listening for PING on /stm32/request");
   }
 
 private:
-  using Pwm = std_msgs::msg::Int32MultiArray;
+  using Targets = std_msgs::msg::Int32MultiArray;
 
   void stop(bool require_zero)
   {
@@ -126,46 +134,52 @@ private:
     if (!port_.send("STOP")) { publish("ERR SERIAL WRITE"); }
   }
 
-  void on_drive(const Pwm & message)
+  void on_drive(const Targets & message, DriveMode mode)
   {
-    const auto & duty = message.data;
-    constexpr int max_duty_tenths = 1000;
-    if (duty.size() != 4 ||
-      std::any_of(duty.begin(), duty.end(), [](int32_t value) {
-        return value < -max_duty_tenths || value > max_duty_tenths;
+    const auto & values = message.data;
+    const int limit = mode == DriveMode::Rpm ? 150 : 1000;
+    if (values.size() != 4 ||
+      std::any_of(values.begin(), values.end(), [limit](int32_t value) {
+        return value < -limit || value > limit;
       }))
     {
       stop(true);
-      publish("ERR PWM RANGE");
+      publish(std::string("ERR ") + mode_name(mode) + " RANGE");
       return;
     }
-    if (std::all_of(duty.begin(), duty.end(), [](int32_t value) {return value == 0;})) {
+    if (std::all_of(values.begin(), values.end(), [](int32_t value) {return value == 0;})) {
       stop(false);
       return;
     }
     if (require_zero_) { return; }
+    if (driving_ && mode != mode_) {
+      stop(true);
+      publish("ERR MODE SWITCH REQUIRES STOP");
+      return;
+    }
     const auto now = Clock::now();
     if (driving_ && now >= drive_expires_) {
       stop(true);
-      publish("ERR PWM INPUT TIMEOUT");
+      publish(std::string("ERR ") + mode_name(mode_) + " INPUT TIMEOUT");
       return;
     }
     drive_expires_ = now + 250ms;
-    if (driving_ && duty == target_) { return; }
+    if (driving_ && values == target_) { return; }
     if (waiting_for_ack_) { return; }
-    target_ = duty;
+    mode_ = mode;
+    target_ = values;
     driving_ = true;
     waiting_for_ack_ = true;
     ack_deadline_ = now + 180ms;
     next_hold_ = now + 100ms;
     // Four values follow the STM32 order: front-left, front-right, rear-left, rear-right.
-    std::string command = "PWM";
+    std::string command = mode_name(mode_);
     for (const auto value : target_) {
       command += " " + std::to_string(value);
     }
     if (!port_.send(command)) {
       stop(true);
-      publish("ERR PWM WRITE");
+      publish(std::string("ERR ") + mode_name(mode_) + " WRITE");
       return;
     }
     RCLCPP_INFO(get_logger(), "%s", command.c_str());
@@ -177,10 +191,10 @@ private:
     const auto now = Clock::now();
     if (now >= drive_expires_) {
       stop(true);
-      publish("ERR PWM INPUT TIMEOUT");
+      publish(std::string("ERR ") + mode_name(mode_) + " INPUT TIMEOUT");
     } else if (waiting_for_ack_ && now >= ack_deadline_) {
       stop(true);
-      publish("ERR PWM ACK TIMEOUT");
+      publish(std::string("ERR ") + mode_name(mode_) + " ACK TIMEOUT");
     } else if (!waiting_for_ack_ && now >= next_hold_) {
       if (!port_.send("HOLD")) {
         stop(true);
@@ -191,7 +205,7 @@ private:
     }
   }
 
-  void publish(const char * text)
+  void publish(const std::string & text)
   {
     Message message;
     message.data = text;
@@ -212,14 +226,16 @@ private:
         if (awaiting_reply_ && !discard_line_ && line_ == "PONG") {
           awaiting_reply_ = false;
           publish("PONG");
-        } else if (!discard_line_ && line_ == "OK PWM" && driving_) {
+        } else if (!discard_line_ && driving_ &&
+          line_ == (mode_ == DriveMode::Rpm ? "OK RPM" : "OK PWM"))
+        {
           waiting_for_ack_ = false;
-          publish("OK PWM");
+          publish(line_);
         } else if (!discard_line_ && line_ == "OK STOP") {
           publish("OK STOP");
         } else if (!discard_line_ && driving_ && line_.rfind("ERR ", 0) == 0) {
           stop(true);
-          publish(line_.c_str());
+          publish(line_);
         } else if (!discard_line_ && line_.rfind(">", 0) == 0 &&
           (line_.find("_control_rpm:") != std::string::npos ||
            line_.find("_pwm_pct:") != std::string::npos))
@@ -257,7 +273,8 @@ private:
   rclcpp::Publisher<Message>::SharedPtr replies_, telemetry_;
   rclcpp::Subscription<Message>::SharedPtr requests_;
   rclcpp::TimerBase::SharedPtr timer_;
-  rclcpp::Subscription<Pwm>::SharedPtr drive_;
+  rclcpp::Subscription<Targets>::SharedPtr pwm_drive_, rpm_drive_;
+  DriveMode mode_ = DriveMode::Pwm;
   std::vector<int32_t> target_;
   Clock::time_point drive_expires_{}, ack_deadline_{}, next_hold_{};
   bool driving_ = false;
