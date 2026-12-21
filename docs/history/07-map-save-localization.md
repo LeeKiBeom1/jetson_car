@@ -1,5 +1,7 @@
 # 작업 7번. 지도 저장 및 불러오기와 위치 추정
 
+> 과거 개발 기록입니다. 당시의 설정값과 실행 절차가 포함되어 있습니다. 현재 동작은 [시스템 설계](../architecture.md), 실행 방법은 [펌웨어](../../firmware/README.md)와 [Jetson](../../jetson/README.md)을 참고하세요.
+
 - 작성일 2026-12-18
 - 목적: 복도에서 생성한 지도를 저장하고 재사용하며 기존 차량 모델로 위치를 확인한다.
 
@@ -35,3 +37,15 @@
 - 차량 모델과 지도 저장·위치 추정 기능 및 지도 파일을 포함한 `feature/map-localization` 브랜치를 GitHub에 푸시하고 맥과 젯슨에서 동일한 커밋을 사용한다.
 - 맥으로 복사한 두 지도 파일의 SHA-256 해시가 젯슨 원본과 일치했다. PGM은 404×293이며 YAML은 상대 경로 `hallway.pgm`을 참조한다.
 - 맥의 키보드 프로그램 실행으로 생성되는 Python 캐시도 Git에서 제외한다.
+
+
+---
+
+> 아래는 기존 Jetson 프로젝트 기록에서 이관한 당시 요약이다.
+
+## 주행 및 지도 작업 (2026-12-18)
+
+- 맥의 `firmware/f411/keyboard_drive.py`와 젯슨의 `launch/jetson_car.launch.py`로 STM32 브리지, LiDAR, RF2O, RViz, SLAM 또는 AMCL을 통합 실행한다.
+- RViz는 `config/jetson_car.urdf`로 차체 및 네 바퀴를 표시한다. 차량의 위치와 방향은 기존 TF를 사용한다.
+- 복도 지도는 젯슨의 `maps/hallway.pgm`, `maps/hallway.yaml`에 저장했다. Map Server 및 AMCL 위치 추정 모드의 실차 주행을 확인했다. 실행 중인 매핑의 저장은 `--save-map hallway`, 기존 지도 위치 추정은 `--localization hallway`로 실행한다.
+- 관련 작업 기록은 [매핑 통합 실행](./05-mapping-drive-launch.md), 이 문서의 지도 저장 및 위치 추정 본문에 있다. Nav2 자율주행 모드는 아래 작업 기록을 참고한다.
